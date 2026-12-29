@@ -236,6 +236,31 @@ def detalle_incidencias(incompletos, libro):
     return '\n'.join(lines)
 
 
+
+def renderizar(plantilla, atletas, torneos, meta, etiqueta=None):
+    """Incrusta sin pérdidas los mismos registros que se publican en los JSON."""
+    import base64
+    import gzip
+    from html import escape
+
+    def bloque(obj):
+        raw = json.dumps(obj, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8')
+        return json.dumps(base64.b64encode(gzip.compress(raw, compresslevel=6, mtime=0)).decode('ascii'))
+
+    cobertura = (f"{meta['eventos_con_combates']:,} eventos · "
+                 f"{meta['combates_reconstruidos']:,} combates reconstruidos · "
+                 f"{len(atletas):,} atletas")
+    fecha = etiqueta or ('Actualizado ' + meta['fecha_actualizacion_cdmx'] + ' · CDMX')
+    campos = {
+        '__DATA__': bloque(atletas), '__TORNEOS__': bloque(torneos),
+        '__COBERTURA__': escape(cobertura), '__INCIDENCIAS__': str(meta['registros_desert']),
+        '__FECHA__': escape(fecha)
+    }
+    if any(plantilla.count(marca) != 1 for marca in campos):
+        raise ValueError('La plantilla debe corresponder a la Beta 5.4 y contener todos los marcadores.')
+    return _re.sub('|'.join(map(_re.escape, campos)), lambda m: campos[m.group()], plantilla)
+
+
 def construir(datos: Path, plantilla: Path, destino: Path):
     ranking = leer_csv(datos / 'ranking_conservador_beta31.csv')
     historial = leer_csv(datos / 'historial_completo.csv')
@@ -303,21 +328,8 @@ def construir(datos: Path, plantilla: Path, destino: Path):
         torneos = construir_torneos(datos.parent / 'resultados.xlsx', combates)
     except (_zipfile.BadZipFile, _ET.ParseError, KeyError) as exc:
         raise ValueError('No se pudo leer la información de torneos de la hoja descargada.') from exc
-    html = plantilla.read_text(encoding='utf-8')
-    if any(html.count(x) != 1 for x in ('__DATA__', '__COBERTURA__', '__INCIDENCIAS__', '__TORNEOS__')):
-        raise ValueError('La plantilla HTML no contiene los marcadores esperados.')
-    datos_seguros = json.dumps(atletas, ensure_ascii=False, separators=(',', ':')).replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
-    torneos_seguros = json.dumps(torneos, ensure_ascii=False, separators=(',', ':')).replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
-    cobertura = f"{meta['eventos_con_combates']} eventos · {len(combates):,} combates reconstruidos · {len(atletas):,} atletas"
-    html = html.replace('__DATA__', datos_seguros).replace('__COBERTURA__', cobertura).replace('__INCIDENCIAS__', str(len(excepciones))).replace('__TORNEOS__', torneos_seguros)
-    html = html.replace('Glicko-2 · Datos 2025–2026', 'Glicko-2 · Datos recopilados por Point Fight Club')
-    html = html.replace('Fuente: base PFC-Elo 4.6; cálculos reproducidos con Glicko-2, períodos por evento.', 'Fuente: base de resultados de Point Fight Club; cálculos Glicko-2 por evento.')
-    html = html.replace('</header>', f'<div class="note">Actualizado: {actualizado} · hora de Ciudad de México</div></header>', 1)
-    previo = "Math.round(list.reduce((s,x)=>s+x.combates,0)/2).toLocaleString('es-MX')"
-    actualizado_js = "new Set(list.flatMap(x=>x.historial.map(h=>JSON.stringify([h.torneo,h.id_combate])))).size.toLocaleString('es-MX')"
-    if html.count(previo) != 1:
-        raise ValueError('No se encontró el contador de combates de la plantilla.')
-    html = html.replace(previo, actualizado_js)
+
+    html = renderizar(plantilla.read_text(encoding='utf-8'), atletas, torneos, meta)
     destino.mkdir(parents=True, exist_ok=True)
     (destino / 'index.html').write_text(html, encoding='utf-8')
     (destino / 'ranking.json').write_text(json.dumps(atletas, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
